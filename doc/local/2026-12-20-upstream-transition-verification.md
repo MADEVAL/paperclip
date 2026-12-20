@@ -1,7 +1,9 @@
 # Проверка перехода `personal` → стоковый upstream (2026-12-20)
 
-Проверка кодом и read-only проверками живого стенда. Рабочее дерево, база и
-работающий сервер не изменялись. Это обновление и проверка
+Проверка кодом и проверками живого стенда. Рабочий сервер, база `paperclip` и
+ветка `personal` не изменялись; прототип стока с HTTPS развёрнут отдельно
+(ветка `personal-stock`, worktree `C:\CODE\paperclip-stock`, БД-копия
+`paperclip_stock`, home `C:\PAPERCLIP-STOCK`). Это обновление и проверка
 [2026-12-19-upstream-merge-audit.md](2026-12-19-upstream-merge-audit.md).
 
 ## 0. Короткий ответ
@@ -70,12 +72,24 @@ DeepSeek, встроенная кнопка Refresh, native Runner V2 — тол
 | OpenCode на DEVELOP | CLI `opencode v2.6.6`; процесс `opencode serve --hostname 0.0.0.0 --port 4096` слушает (401 без пароля) |
 | Gateway-узлы 115–119 | Порт 4096 слушает на всех; без пароля отвечают 401 (доступность есть, авторизация обязательна) |
 | Тест пакета gateway `personal` | `pnpm --filter @paperclipai/adapter-opencode-gateway test`: **14 файлов, 95 тестов пройдено** |
+| Ветка прототипа | `personal-stock` от `upstream/master` `e4889f9881`, локально и в `origin`; worktree `C:\CODE\paperclip-stock` |
+| Приватный репо расширений | `MADEVAL/paperclip-extensions` (private), локально `C:\CODE\paperclip-extensions`; инструкции и `deploy/stock-https/` |
+| Прототип стока | `C:\PAPERCLIP-STOCK`, БД `paperclip_stock` (копия `paperclip`), backend `127.0.0.1:3200`, Caddy HTTPS `https://192.168.0.115:443`, tasks `PaperclipStockRun/Caddy/Health` |
+| Миграции на копии БД | **147 применены успешно** (`0423`–`0569`), health `commit=e4889f9881...`, вход/UI/компании работают |
+| Проверка HTTPS с NODE-1 | `192.168.0.116`: health 200 (commit `e4889f9881...`), UI 200 + HSTS, login 200, `/api/companies` 200 `GLOBUS.studio`; порт 3200 с LAN закрыт |
+| Восстановление после сбоя | kill backend node -> watchdog поднял за 91 с; kill caddy -> поднял за 15 с |
 | PR в апстриме | #13713 TypeSafe — открыт, обновлён 2026-12-13 (design hold); #15715 OpenCode V2, #15585 DeepSeek, #15921 UTF-8 Windows — закрыты без слияния 2026-11-03 |
 
-Ограничение проверки: живая миграция 147 файлов на копии БД и прототип запуска
-внешних адаптеров на чистом стоковом инстансе **не выполнялись**. Для миграции
-проверены список ожидающих файлов и хэши по живой БД; это не заменяет прогон на
-копии.
+Примечание 2026-12-20 19:17 UTC: апстрим ушёл вперёд на 12 коммитов
+(`e4889f9881..203cb22bd1`, lockfile/runner/skills; миграций и UI-файлов нет).
+Ветка `personal-stock` и worktree `C:\CODE\paperclip-stock` обновлены до
+`203cb22bd1`, `pnpm install --frozen-lockfile` выполнен, прототип перезапущен:
+`/api/health` отдаёт `commit=203cb22bd14972d842c7b5db2151f2a5f4dce04c`.
+
+Ограничение проверки: живая миграция 147 файлов проверена на копии БД
+(`paperclip_stock`) и прошла успешно; прототип HTTPS стока и вход проверены с
+другой машины. Прототип внешних адаптеров OpenCode, плагинов TypeSafe/моделей/
+баланса и UTF-обёртки после фикса `irm`/`iwr` ещё не выполнялся.
 
 ## 2. Что устарело или уточнено в прошлом аудите
 
@@ -403,6 +417,19 @@ V2-драйвер в Runner придётся оставить в ядре.
 private` bind `loopback` за reverse proxy — рекомендуемый режим по документации
 стока.
 
+**Проверено прототипом 2026-12-20:** Caddy 2.11.9 с `tls internal` выпускает
+сертификат с IP SAN для `192.168.0.115`; Paperclip стока слушает только loopback
+`127.0.0.1:3200`, Caddy — `:443`. `TRUST_PROXY=loopback`,
+`PAPERCLIP_PUBLIC_URL=https://192.168.0.115`,
+`PAPERCLIP_AUTH_BASE_URL_MODE=explicit`,
+`PAPERCLIP_ALLOWED_HOSTNAMES=192.168.0.115,DEVELOP,localhost,127.0.0.1`. С NODE-1
+(`192.168.0.116`) после импорта корня Caddy в `LocalMachine\Root`:
+`GET /api/health` 200 с `commit=e4889f9881...`, `GET /` 200 HTML + HSTS,
+`POST /api/auth/sign-in/email` 200, `GET /api/companies` 200 `GLOBUS.studio`;
+порт 3200 с LAN закрыт. Нюанс Windows: `curl.exe` (Schannel) требует
+`--ssl-no-revoke`, `Invoke-WebRequest` работает без флага. Механизм и файлы —
+раздел 11, `C:\CODE\paperclip-extensions\deploy\stock-https`.
+
 Если вы всё же хотите **только HTTP без TLS**: нужна упомянутая core-правка
 `createUuid` (26 файлов в стоке + 8 оставшихся в `personal`); плагином это
 надёжно не решается. С HTTPS core-патч для LAN не нужен.
@@ -662,8 +689,10 @@ always-on слой:
   остаётся **147 файлов апстрима `0423`–`0569`**; более ранних ожидающих нет.
 - Мигратор ищет применённые миграции по SHA-256 (`packages/db/src/client.ts`),
   поэтому ваши 5 файлов `0423`–`0427` с другими именами не должны мешать
-  применению стоковых `0423`–`0569`. Это **надо подтвердить прогоном на копии
-  БД** — на рабочей не запускалось.
+  применению стоковых `0423`–`0569`. **Подтверждено 2026-12-20 на копии БД
+  `paperclip_stock`:** сток применил все 147 миграций (`0423`–`0569`), сервер
+  поднялся, health/вход/UI/компании работают. На рабочей БД миграции не
+  запускались.
 
 Данные, которые стоковая схема/код не примет как есть:
 
@@ -693,6 +722,12 @@ always-on слой:
 7. Локальные агенты: 5 `opencode_local`, модель `paperclip/deepseek-flash`;
    после внешнего адаптера и смены привязки проверить, что модель доступна и
    цена/расход считаются ожидаемо.
+
+На копии `paperclip_stock` подготовка данных выполнена: у всех 9 агентов удалён
+`runtime_config.aiConnection`, `company_decision_models` с `typesafe` выключен;
+сток стартовал без ошибок парсинга. Вход под `leonidovev@gmail.com`, компания
+`GLOBUS.studio` и UI доступны. Для продакшн-перехода эти же правки нужно
+повторить на свежей копии/рабочей БД после остановки старого сервера.
 
 Перед любыми действиями: остановить сервер, снять свежую копию БД и
 `C:\PAPERCLIP` (включая `secrets/master.key`); автоматические бэкапы есть, но
@@ -748,6 +783,11 @@ Core-патчи теперь **не обязательны**; список ни�
      решения, Inbox, плагины, WebSocket;
    - P6: Claude Code local: запуск агента, кириллица, управление; при желании
      — один узел по SSH; проверить, нужен ли отдельный gateway-сервис.
+   Статус на 2026-12-20: для чистого стока без внешних адаптеров/плагинов
+   выполнены P0 (копия БД/секретов, отдельный home, scheduler off), P2 в части
+   миграций (147 применены) и входа/UI, и P5 базово (Caddy HTTPS, health, HSTS,
+   вход и `/api/companies` с NODE-1). Остаются P1/P3/P4/P6 и полная проверка
+   UI/WebSocket/плагинов; см. раздел 11.
 5. После успешного прототипа — переход рабочего сервера по этапам (остановка,
    свежая копия, подготовка данных, миграции, установка расширений, короткая
    приёмка, снятие пауз группами). Откат — старый тег/ветка `personal` +
@@ -790,7 +830,10 @@ native Runner V2 для локального OpenCode.
    фоновый job с `secret_ref`, `similarity` (заменить/проверить), доставка
    `agentInstructions`, отсутствие гонки/пропусков событий; баланс DeepSeek.
 5. Миграция 147 файлов на копии живой БД; отсутствие конфликтов с вашими
-   колонками/данными; чтение секретов после переноса.
+   колонками/данными; чтение секретов после переноса. **Миграции и старт на
+   копии проверены 2026-12-20** (147 применены, вход/UI/секреты читаются);
+   остаётся повтор на свежей копии перед продакшн-переходом и проверка
+   агентских запусков/адаптеров.
 6. Подсчёт стоимости/токенов DeepSeek на стоковом gateway/managed-harness и
    fast responses; корректность модели `paperclip/deepseek-flash` для 5
    локальных агентов.
@@ -799,7 +842,10 @@ native Runner V2 для локального OpenCode.
    узлы фермы; сквозной кириллический prompt/ответ local+gateway; кириллица в
    Claude Code и Claude Code на одном узле/через remote environment.
 8. HTTPS reverse proxy: Caddy/сертификаты, trusted origins, HSTS, WebSocket/SSE,
-   `window.isSecureContext` в LAN.
+   `window.isSecureContext` в LAN. **Базово проверено 2026-12-20:** Caddy
+   internal CA, IP SAN, health/UI/HSTS/вход/API с NODE-1, автоперезапуск
+   backend/Caddy watchdog-ом; остаются WebSocket/SSE, полный UI-сценарий и
+   `window.isSecureContext` в реальном браузере.
 9. CAVEMAN: маркер директивы присутствует в 100% собранных промптов
    local+gateway (5–10 реальных запусков + unit/snapshot).
 10. Русская локаль UI не требуется (принято).
@@ -849,5 +895,132 @@ native Runner V2 для локального OpenCode.
   `doc/connections/AI-CONNECTIONS.md` (Claude gateways / managed Messages API),
   `doc/DEPLOYMENT-MODES.md` (bind, reverse proxy, HSTS, `TRUST_PROXY`,
   `authenticated + private/public`).
+- Прототип/HTTPS (2026-12-20): `C:\CODE\paperclip-extensions`
+  (private `MADEVAL/paperclip-extensions`, `deploy/stock-https/`),
+  `C:\CODE\paperclip-stock` (branch `personal-stock`),
+  `C:\PAPERCLIP-STOCK` (`bin/run.cmd`, `bin/health-watch.ps1`,
+  `bin/install-tasks.ps1`, `caddy/Caddyfile`, `logs/`), задачи
+  `PaperclipStockRun`, `PaperclipStockCaddy`, `PaperclipStockHealth`, БД
+  `paperclip_stock` (копия через `pg_dump -Fc`/`pg_restore`), firewall rule
+  `Paperclip STOCK HTTPS 443` (remote `192.168.0.0/24`), корень Caddy
+  `C:\PAPERCLIP-STOCK\caddy\data\pki\authorities\local\root.crt` (доверен на
+  DEVELOP и NODE-1). Проверка с NODE-1: health 200 `commit=e4889f9881...`, UI
+  200 + HSTS, login 200, `/api/companies` 200 `GLOBUS.studio`; порт 3200 с LAN
+  закрыт. `curl.exe` требует `--ssl-no-revoke`, `Invoke-WebRequest` работает
+  без флага. Kill backend -> watchdog поднял за 91 с; kill Caddy -> за 15 с.
+  Секреты/учётки машины 115 - в `C:\CODE\_HOMELAB\notes\KEYS.md` и приватном
+  `paperclip-extensions/instructions/HOST-115.md` (в публичный форк не
+  дублировались).
 - Внешние статусы PR: #13713 open/design hold, #15715/#15585/#15921 closed
   unmerged.
+
+## 11. Машина 115 (DEVELOP): как запущен Paperclip сейчас и механизм стока с HTTPS
+
+### 11.1. Машина и данные
+
+| Что | Значение |
+|---|---|
+| IP / hostname | `192.168.0.115` / `DEVELOP` |
+| Роль | `HOST` + `DEV`, Windows 10 Pro, пользователь `DEVELOP` (в `Administrators`) |
+| Доступ к Paperclip | `leonidovev@gmail.com` (пароль и остальные секреты - `_HOMELAB/notes/KEYS.md`, `paperclip-extensions/instructions/HOST-115.md`) |
+| PostgreSQL | PostgreSQL 18 (`postgresql-x64-18`), `127.0.0.1:5432`, роль `paperclip`; пароль роли и superuser - в `HOST-115.md`/`KEYS.md` |
+| Данные фермы | `C:\CODE\_HOMELAB` (приватный репозиторий `MADEVAL/_HOMELAB`) |
+| Личный Paperclip | `C:\CODE\paperclip` (ветка `personal`), home `C:\PAPERCLIP`, БД `paperclip`, `http://192.168.0.115:3100` |
+| Стоковый прототип | `C:\CODE\paperclip-stock` (ветка `personal-stock` от `upstream/master`), home `C:\PAPERCLIP-STOCK`, БД `paperclip_stock`, `https://192.168.0.115` |
+
+### 11.2. Как Paperclip запущен сейчас (личный инстанс)
+
+- Это **Node.js 24.21.0 + pnpm 9.15.4**: не Windows-служба и не exe, а
+  планировщик задач Windows.
+- Задача `PaperclipRun` (пользователь `DEVELOP`, password logon, limited,
+  boot trigger + повтор каждые 5 минут, `MultipleInstances=IgnoreNew`,
+  `ExecutionTimeLimit=PT0S`) запускает `C:\PAPERCLIP\bin\run.cmd`.
+- `run.cmd` ждёт порт PostgreSQL `5432` до 5 минут, затем из
+  `C:\CODE\paperclip` запускает `corepack pnpm paperclipai run` (через tsx
+  `cli/src/index.ts run`) с окружением: `PAPERCLIP_HOME=C:\PAPERCLIP`,
+  `DATABASE_URL=postgres://paperclip:***@127.0.0.1:5432/paperclip`,
+  `PAPERCLIP_DEPLOYMENT_MODE=authenticated`, `PAPERCLIP_DEPLOYMENT_EXPOSURE=private`,
+  `PAPERCLIP_BIND=lan`, `PAPERCLIP_UI_DEV_MIDDLEWARE=false` (статика UI),
+  `PAPERCLIP_ALLOWED_HOSTNAMES=192.168.0.115,DEVELOP,localhost,127.0.0.1`,
+  `NODE_OPTIONS=--max-old-space-size=4096`, telemetry off; лог в
+  `C:\PAPERCLIP\logs\run.log`.
+- `PaperclipHealth` (SYSTEM, каждую минуту) запускает
+  `C:\PAPERCLIP\bin\health-watch.ps1`: проверяет `http://127.0.0.1:3100/api/health`,
+  перезапускает `PaperclipRun` при зависании/падении. `PaperclipMemGuard`
+  (SYSTEM, каждую минуту) запускает `C:\PAPERCLIP\bin\mem-guard.ps1`.
+  `PaperclipOpenCode` поднимает OpenCode `:4096`. HTTP 3100 открыт правилом
+  firewall `Paperclip 3100` (Private, Any).
+- UI отдаётся статикой из `server/ui-dist`, Vite-dev не используется.
+
+### 11.3. Механизм запуска стока с HTTPS (создан и проверен)
+
+Исходники механизма: `C:\CODE\paperclip-extensions\deploy\stock-https\`
+(приватный репо `MADEVAL/paperclip-extensions`); развёрнуто в
+`C:\PAPERCLIP-STOCK`.
+
+| Компонент | Где / значение |
+|---|---|
+| Код | worktree `C:\CODE\paperclip-stock`, ветка `personal-stock` (создана от `upstream/master` `e4889f9881`, отправлена в `origin`) |
+| Backend | `http://127.0.0.1:3200`, только loopback; `PAPERCLIP_BIND=loopback`, `PAPERCLIP_UI_DEV_MIDDLEWARE=false` |
+| HTTPS | Caddy 2.11.9, `https://192.168.0.115:443`, `tls internal` (IP SAN), `reverse_proxy 127.0.0.1:3200`; HTTP->HTTPS редирект на :80 отключён (`auto_https disable_redirects`) |
+| Конфиг Caddy | `C:\PAPERCLIP-STOCK\caddy\Caddyfile`; корень CA `C:\PAPERCLIP-STOCK\caddy\data\pki\authorities\local\root.crt`; логи `C:\PAPERCLIP-STOCK\logs\caddy.log` и `caddy-access.log` |
+| Paperclip env | `PAPERCLIP_PUBLIC_URL=https://192.168.0.115`, `PAPERCLIP_AUTH_BASE_URL_MODE=explicit`, `PAPERCLIP_ALLOWED_HOSTNAMES=192.168.0.115,DEVELOP,localhost,127.0.0.1`, `TRUST_PROXY=loopback`, `PAPERCLIP_MIGRATION_AUTO_APPLY=true`; в прототипе backup/telemetry/updates выключены в `config.json` |
+| Задача backend | `PaperclipStockRun` (DEVELOP, boot + 5 мин, IgnoreNew, unlimited) -> `C:\PAPERCLIP-STOCK\bin\run.cmd` |
+| Задача proxy | `PaperclipStockCaddy` (DEVELOP, boot + 5 мин, IgnoreNew, unlimited) -> `caddy.exe run --config ...\Caddyfile --adapter caddyfile` |
+| Задача watchdog | `PaperclipStockHealth` (SYSTEM, каждую минуту) -> `C:\PAPERCLIP-STOCK\bin\health-watch.ps1`; проверяет backend `:3200` и публичный `https://192.168.0.115/api/health`, перезапускает нужную задачу |
+| Firewall | правило `Paperclip STOCK HTTPS 443`: TCP 443, remote `192.168.0.0/24`, profile Any |
+| Данные | `paperclip_stock` - копия `paperclip` (`pg_dump -Fc` -> `pg_restore`), `C:\PAPERCLIP-STOCK\instances\default` скопирован из `C:\PAPERCLIP\instances\default` (без `data\backups`), ключи `secrets/master.key`, `.env` скопированы; `config.json` переписан на `paperclip_stock`, loopback `3200`, `publicBaseUrl=https://192.168.0.115` |
+| Прототип-режим | `PAPERCLIP_STOCK_PROTOTYPE=1` -> `HEARTBEAT_SCHEDULER_ENABLED=false` (агенты на паузе); БД-копия и scheduler выключены |
+| Приватный репо | `MADEVAL/paperclip-extensions` (private), локально `C:\CODE\paperclip-extensions`; `instructions/HOST-115.md` содержит учётки, `deploy/stock-https/` - скрипты и `caddy-root.crt` |
+
+Установка/починка задач: `powershell -NoProfile -ExecutionPolicy Bypass -File
+C:\PAPERCLIP-STOCK\bin\install-tasks.ps1` (elevated). Скрипт создаёт задачи,
+правило firewall и доверяет корень Caddy в `LocalMachine\Root`. Для клиентов
+LAN: скопировать `caddy-root.crt` и выполнить `certutil -addstore -f Root
+caddy-root.crt`; после этого `Invoke-WebRequest`/Edge/Chrome работают по HTTPS
+(для `curl.exe` в Windows PowerShell Schannel добавлять `--ssl-no-revoke`).
+
+### 11.4. Проверка прототипа
+
+- Копия БД: 147 миграций стока (`0423`–`0569`) применены успешно, `health`
+  отвечает `commit=203cb22bd14972d842c7b5db2151f2a5f4dce04c` (после обновления
+  ветки с `e4889f9881`; сток), `deploymentMode=authenticated`,
+  `deploymentExposure=private`.
+- Локально: `http://127.0.0.1:3200/api/health` 200; `https://192.168.0.115/`
+  200 HTML + HSTS; вход `POST /api/auth/sign-in/email` 200, `/api/companies`
+  200 (`GLOBUS.studio`).
+- С другой машины сети (`NODE-1`, `192.168.0.116`, DCOM/CIM-прогон):
+  - корень Caddy импортирован в `LocalMachine\Root` NODE-1;
+  - `GET https://192.168.0.115/api/health` -> 200, `commit=e4889f9881...`;
+  - `GET https://192.168.0.115/` -> 200 `text/html`, HSTS
+    `max-age=31536000; includeSubDomains`;
+  - `POST /api/auth/sign-in/email` -> 200 (cookie/токен), `GET /api/companies`
+    -> 200, `GLOBUS.studio`;
+  - TCP `192.168.0.115:3200` с NODE-1 недоступен (backend только loopback);
+  - `Invoke-WebRequest` на NODE-1 работает без обходов; `curl.exe` без
+    `--ssl-no-revoke` падает `CRYPT_E_NO_REVOCATION_CHECK`, с флагом - 200.
+- Отказоустойчивость: убит процесс backend (вся ветка `PaperclipStockRun`) -
+  `PaperclipStockHealth` подняла задачу, health вернулся за 91 с; убит
+  `caddy.exe` - watchdog поднял Caddy, публичный HTTPS вернулся за 15 с.
+- Не проверено в этом прототипе: WebSocket/SSE и полный UI-сценарий в браузере,
+  `window.isSecureContext` через реальный браузер, внешние адаптеры/плагины
+  (P1/P3/P4/P6), перенос на рабочую БД (P0/P2 повтор на свежей копии).
+
+### 11.5. Порядок перехода и откат
+
+1. Для прототипа уже сделано: ветка `personal-stock` (`origin`), worktree
+   `C:\CODE\paperclip-stock`, БД-копия `paperclip_stock`, home
+   `C:\PAPERCLIP-STOCK`, Caddy, задачи, firewall, доверие корню на DEVELOP и
+   NODE-1.
+2. Перед продакшн-переходом: остановить `PaperclipRun`/`PaperclipHealth`, снять
+   свежую копию `paperclip` и `C:\PAPERCLIP` (включая `secrets/master.key`),
+   повторить подготовку данных (удалить `aiConnection` у 9 агентов, выключить
+   `typesafe` decision model), направить `paperclip-stock.env.cmd` на боевую БД
+   (или восстановить подготовленную копию в `paperclip_stock` и оставить
+   `C:\PAPERCLIP-STOCK`), убрать `PAPERCLIP_STOCK_PROTOTYPE` (включить
+   heartbeat), установить внешние адаптеры/плагины, прогнать приёмку.
+3. Откат: остановить задачи `PaperclipStock*`, запустить старые
+   `PaperclipRun`/`PaperclipHealth`, вернуть БД из именованной копии.
+4. Пароли/учётки: `C:\CODE\_HOMELAB\notes\KEYS.md` и
+   `C:\CODE\paperclip-extensions\instructions\HOST-115.md`; в публичный форк
+   `MADEVAL/paperclip` пароли не добавлялись.
